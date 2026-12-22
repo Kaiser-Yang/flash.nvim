@@ -153,6 +153,16 @@ function M.setup()
     end
   end
 
+  if vim.fn.has("nvim-0.13") == 1 then
+    for _, key in ipairs({ "f", "t" }) do
+      if keys[key] then
+        vim.keymap.set("n", "zq" .. keys[key], function()
+          M.zq(key)
+        end, { silent = true })
+      end
+    end
+  end
+
   vim.api.nvim_create_autocmd({ "BufLeave", "CursorMoved", "InsertEnter" }, {
     group = vim.api.nvim_create_augroup("flash_char", { clear = true }),
     callback = function(event)
@@ -302,28 +312,86 @@ local function char_target(match, motion, forward)
 end
 
 ---@param key string
+function M.zq(key)
+  if vim.fn.has("nvim-0.13") ~= 1 or (key ~= "f" and key ~= "t") then
+    return
+  end
+  local char = Util.get_char()
+  if not char then
+    return
+  end
+  local start = vim.api.nvim_win_get_cursor(0)
+  local seen = {}
+  local positions = {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, mc_ns, 0, -1, {})) do
+    seen[mark[2] .. ":" .. mark[3]] = true
+  end
+  local function add(pos)
+    local id = pos[1] .. ":" .. pos[2]
+    if not seen[id] then
+      seen[id] = true
+      positions[#positions + 1] = { pos[1] - 1, pos[2] }
+    end
+  end
+  add(start)
+  local forward = key == "f" or key == "t"
+  local row, col = start[1], start[2]
+  while true do
+    vim.api.nvim_win_set_cursor(0, { row, col })
+    local match = find_char(char, forward, 1)
+    if not match then
+      break
+    end
+    local target = char_target(match, key, forward)
+    if not target then
+      break
+    end
+    add(target)
+    if key:lower() == "t" then
+      row, col = match[1], match[2]
+    else
+      row, col = target[1], target[2]
+    end
+  end
+  vim.api.nvim_win_set_cursor(0, start)
+  for _, pos in ipairs(positions) do
+    vim.api.nvim_buf_set_extmark(0, mc_ns, pos[1], pos[2], {})
+  end
+end
+
+---@param key string
 ---@return boolean
 local function jump_multicursor(key)
   local cascading = vim.v.cascading == true
-  if not cascading then
-    if M.motions[key] then
-      local prev_motion, prev_char = M.motion, M.char
+  if M.motions[key] then
+    local prev_motion, prev_char = M.motion, M.char
+    if not cascading then
       M.motion = key
-      local char = Util.get_char()
+    end
+    local char
+    if cascading then
+      char = vim.fn.getcharstr(0)
+      if char == "" then
+        char = M.char
+      end
+    else
+      char = Util.get_char()
       if not char then
         M.motion, M.char = prev_motion, prev_char
         return true
       end
-      M.char = char
       M.multicursor_count = vim.v.count1
-    elseif key == ";" or key == "," then
-      if not M.motion or not M.char then
-        return false
-      end
-      M.multicursor_count = vim.v.count1
-    else
+    end
+    M.char = char
+  elseif key == ";" or key == "," then
+    if not M.motion or not M.char then
       return false
     end
+    if not cascading then
+      M.multicursor_count = vim.v.count1
+    end
+  else
+    return false
   end
   if not M.motion or not M.char or not M.motions[M.motion] then
     return false
